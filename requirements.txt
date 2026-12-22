@@ -1,6 +1,7 @@
 matplotlib==3.8.1
 numpy==1.26.4
 opencv-python==4.9.0.80
+pyautogui==0.9.54
 pandas==2.2.1
 python-dateutil==2.9.0.post0
 pywin32==306

@@ -16,7 +16,12 @@ class Tetris:
         self.current_selected_move = None  # Initialize the current selected move
         self.possible_moves_scored = None  # Initialize the possible moves scored
         self.highest_score = None  # Initialize the highest score
-        
+        # store next and hold info (may be None or a small zone array)
+        self.next_pieces = next if next is not None else []
+        self.hold_piece_zone = hold
+        # flag indicating the chosen move requires a swap
+        self._chosen_swap = False
+
         if matrix is None:
             # Raise an exception if no board matrix is provided
             exception = Exception("No se puede crear un juego sin un tablero")
@@ -166,18 +171,93 @@ class Tetris:
                                        "score": possible_final_state_score})
                 
         return possible_moves
+
+    def score_all_possible_moves_for_piece(self, current_state: np.ndarray, pieza: Pieza) -> list:
+        """Same as score_all_possible_moves but evaluates moves for an arbitrary Pieza instance.
+        This allows scoring hypothetical placements for next/hold pieces on a simulated board.
+        """
+        possible_moves = []
+        for rotacion in range(4):
+            rotated_shape, first_col, last_col = pieza.getpiecerotation(rotacion)
+            for j_position in range(0, len(current_state[0]) - len(rotated_shape[0]) + 1):
+                i_position = len(rotated_shape)
+                while not self.blocks_below(rotated_shape, i_position, j_position, current_state):
+                    i_position += 1
+                possible_final_state = self.create_final_state(
+                    current_state, rotated_shape, i_position, j_position)
+                possible_final_state_score = self.score_state(possible_final_state)
+                possible_moves.append({"rotation_mode": rotacion, "j_first": first_col,
+                                       "j_last": last_col, "j": j_position,
+                                       "score": possible_final_state_score,
+                                       "final_grid": possible_final_state})
+        return possible_moves
     
     def process_current_state(self): #20x10
         current_state = self.get_tablero()[2:22,:]
         # Check if there's a new piece in the board
         if self.get_current_tetramino_type() != None:
-            # Analyze all possible moves and score them
-            self.possible_moves_scored = self.score_all_possible_moves(current_state)
-            # Pick best one
-            self.highest_score = self.possible_moves_scored[0]["score"]
-            self.current_selected_move = self.possible_moves_scored[0]
-            self.current_selected_move = max(self.possible_moves_scored, key=lambda move: move["score"])
-            self.highest_score = self.current_selected_move["score"]
+            # Greedy lookahead: evaluate using current piece vs swapping with hold (if available)
+            # Current piece
+            current_piece = self.get_current_tetramino()
+            moves_current = self.score_all_possible_moves_for_piece(current_state, current_piece)
+            if not moves_current:
+                return
+            best_curr = max(moves_current, key=lambda m: m['score'])
+
+            # Evaluate next-piece lookahead score for current option
+            combined_curr_score = best_curr['score']
+            # if we have a next piece, simulate and score its best placement
+            if self.next_pieces:
+                try:
+                    next_zone = self.next_pieces[0]
+                    next_piece = Pieza(next_zone)
+                    # simulate resulting grid
+                    sim_grid_curr = np.array(best_curr['final_grid'])
+                    next_moves = self.score_all_possible_moves_for_piece(sim_grid_curr, next_piece)
+                    if next_moves:
+                        best_next = max(next_moves, key=lambda m: m['score'])
+                        combined_curr_score += best_next['score']
+                except Exception:
+                    # If next parsing fails, ignore lookahead
+                    pass
+
+            # Swap/hold option
+            combined_hold_score = float('-inf')
+            best_hold_move = None
+            if self.hold_piece_zone is not None:
+                try:
+                    hold_piece = Pieza(self.hold_piece_zone)
+                    moves_hold = self.score_all_possible_moves_for_piece(current_state, hold_piece)
+                    if moves_hold:
+                        best_hold = max(moves_hold, key=lambda m: m['score'])
+                        combined_hold_score = best_hold['score']
+                        # simulate next-piece after placing hold-piece now: next piece is same as before
+                        if self.next_pieces:
+                            try:
+                                next_zone = self.next_pieces[0]
+                                next_piece = Pieza(next_zone)
+                                sim_grid_hold = np.array(best_hold['final_grid'])
+                                next_moves = self.score_all_possible_moves_for_piece(sim_grid_hold, next_piece)
+                                if next_moves:
+                                    best_next = max(next_moves, key=lambda m: m['score'])
+                                    combined_hold_score += best_next['score']
+                            except Exception:
+                                pass
+                        best_hold_move = best_hold
+                except Exception:
+                    combined_hold_score = float('-inf')
+
+            # Decide between current and hold
+            if combined_hold_score > combined_curr_score and best_hold_move is not None:
+                # choose hold move
+                self._chosen_swap = True
+                self.current_selected_move = best_hold_move
+                self.highest_score = best_hold_move['score']
+            else:
+                self._chosen_swap = False
+                self.current_selected_move = best_curr
+                self.highest_score = best_curr['score']
+
             # Call function in order to actually move
             self.move()
 
